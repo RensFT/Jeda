@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#6f4e37">
+<title>Presensi Karyawan</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+
+  <!-- LOGIN -->
+  <section id="v-login" class="hidden">
+    <div class="card">
+      <h1>Presensi Karyawan</h1>
+      <div class="muted" id="l-usaha"></div>
+      <label for="l-nama">Nama</label>
+      <select id="l-nama"></select>
+      <label for="l-pin">PIN (6 angka)</label>
+      <input id="l-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+      <div style="margin-top:14px"><button class="block" id="l-btn">Masuk</button></div>
+    </div>
+  </section>
+
+  <!-- BERANDA -->
+  <section id="v-home" class="hidden">
+    <div class="row spread" style="margin-bottom:12px">
+      <div><h1 id="h-nama"></h1><div class="muted" id="h-tgl"></div></div>
+      <button class="ghost small" id="h-keluar">Keluar</button>
+    </div>
+    <div class="card">
+      <div class="clock" id="clock">--:--:--</div>
+      <div class="muted">WIB</div>
+      <div id="h-shift" style="margin-top:8px"></div>
+    </div>
+    <button class="block" id="h-aksi">Presensi</button>
+    <div class="card" style="margin-top:12px">
+      Bulan ini: <b id="s-hadir">0</b> hari hadir &middot; <b id="s-telat">0</b> kali terlambat
+    </div>
+    <div class="card">
+      <h2>Riwayat terakhir</h2>
+      <div id="riwayat"></div>
+    </div>
+  </section>
+
+  <!-- KAMERA -->
+  <section id="v-cam" class="hidden">
+    <div class="card">
+      <video id="vid" autoplay playsinline muted></video>
+      <div id="c-info" class="muted" style="margin-top:8px">Mencari lokasi...</div>
+    </div>
+    <button class="block" id="c-ambil" disabled>Ambil foto &amp; presensi</button>
+    <button class="ghost block" id="c-batal" style="margin-top:8px">Batal</button>
+  </section>
+
+  <!-- HASIL -->
+  <section id="v-done" class="hidden">
+    <div class="card">
+      <h1 id="d-judul"></h1>
+      <div class="muted" id="d-detail" style="margin-top:6px"></div>
+    </div>
+    <a class="btn" id="d-wa" target="_blank" rel="noopener">Kirim ke grup WhatsApp</a>
+    <button class="ghost block" id="d-salin" style="margin-bottom:8px">Salin pesan</button>
+    <button class="ghost block" id="d-selesai">Selesai</button>
+  </section>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+const C = window.APP_CONFIG;
+const TZ = 'Asia/Jakarta';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+
+let me = null, offset = 0, lokasi = null, info = null, shifts = [], shiftPilih = null;
+let stream = null, watchId = null, pos = null, jarak = null, pesanTerakhir = '';
+try { me = JSON.parse(localStorage.getItem('me') || 'null'); } catch (e) {}
+
+// ---------- util ----------
+const nowMs = () => Date.now() + offset; // jam disesuaikan dengan jam server
+const fmtJam = ms => new Date(ms).toLocaleTimeString('id-ID', {timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false}).replace(/\./g, ':');
+const fmtJamPendek = ms => fmtJam(ms).slice(0, 5);
+const fmtTgl = ms => new Date(ms).toLocaleDateString('id-ID', {timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'});
+const tglPendek = s => { const [y, m, d] = s.split('-'); return d + '/' + m; };
+
+function toast(msg, ok) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (ok ? ' ok' : '');
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 4500);
+}
+function show(id) {
+  ['v-login', 'v-home', 'v-cam', 'v-done'].forEach(v => $(v).classList.toggle('hidden', v !== id));
+  window.scrollTo(0, 0);
+}
+function badge(status, menit) {
+  if (status === 'tepat_waktu') return '<span class="badge ok">Tepat waktu</span>';
+  if (status === 'terlambat') return `<span class="badge warn">Terlambat ${menit} mnt</span>`;
+  if (status === 'tanpa_jadwal') return '<span class="badge">Tanpa jadwal</span>';
+  return '';
+}
+function jarakM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const a = Math.sin(r(lat2 - lat1) / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(r(lng2 - lng1) / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(a))));
+}
+
+setInterval(() => { $('clock').textContent = fmtJam(nowMs()); }, 1000);
+
+// ---------- mulai ----------
+async function mulai() {
+  $('l-usaha').textContent = C.NAMA_USAHA || '';
+  try {
+    const t = await sb.rpc('waktu_server');
+    if (!t.error) offset = new Date(t.data).getTime() - Date.now();
+    const l = await sb.rpc('info_lokasi');
+    if (!l.error) lokasi = l.data[0];
+    const sh = await sb.rpc('daftar_shift');
+    if (!sh.error) shifts = sh.data;
+  } catch (e) {}
+  if (me) await muatHome(); else await muatLogin();
+}
+
+async function muatLogin() {
+  const { data, error } = await sb.rpc('daftar_karyawan');
+  if (error) { toast('Tidak bisa terhubung: ' + error.message); return; }
+  $('l-nama').innerHTML = data.map(k => `<option value="${k.id}">${esc(k.nama)}</option>`).join('');
+  $('l-pin').value = '';
+  show('v-login');
+}
+
+$('l-btn').onclick = async () => {
+  me = { id: $('l-nama').value, pin: $('l-pin').value };
+  await muatHome();
+};
+
+$('h-keluar').onclick = () => {
+  localStorage.removeItem('me'); me = null; info = null; muatLogin();
+};
+
+function aturTombol() {
+  const b = $('h-aksi');
+  if (info.aksi === 'masuk') {
+    const perluPilih = !info.shift && !shiftPilih;
+    b.textContent = perluPilih ? 'Pilih shift dulu' : 'Presensi Masuk';
+    b.disabled = perluPilih;
+  } else if (info.aksi === 'pulang') { b.textContent = 'Presensi Pulang'; b.disabled = false; }
+  else { b.textContent = 'Presensi hari ini sudah selesai'; b.disabled = true; }
+}
+$('h-shift').onclick = e => {
+  const b = e.target.closest('[data-shift]');
+  if (!b) return;
+  shiftPilih = +b.dataset.shift;
+  document.querySelectorAll('#h-pilih button').forEach(x => x.classList.toggle('ghost', x !== b));
+  aturTombol();
+};
+
+async function muatHome() {
+  const { data, error } = await sb.rpc('status_saya', { p_id: me.id, p_pin: me.pin });
+  if (error) {
+    toast(error.message);
+    localStorage.removeItem('me'); me = null;
+    return muatLogin();
+  }
+  info = data;
+  localStorage.setItem('me', JSON.stringify(me));
+
+  $('h-nama').textContent = info.nama;
+  $('h-tgl').textContent = fmtTgl(nowMs());
+  $('clock').textContent = fmtJam(nowMs());
+  $('s-hadir').textContent = info.hadir;
+  $('s-telat').textContent = info.terlambat;
+
+  const s = info.shift;
+  shiftPilih = null;
+  if (info.aksi === 'masuk' && !s) {
+    $('h-shift').innerHTML = '<div class="muted" style="margin-bottom:6px">Pilih shift Anda hari ini:</div><div class="row" id="h-pilih">' +
+      (shifts.length
+        ? shifts.map(x => `<button class="ghost small" data-shift="${x.id}">${esc(x.nama)} <span class="muted">${x.jam_mulai.slice(0, 5)}-${x.jam_selesai.slice(0, 5)}</span></button>`).join('')
+        : '<span class="muted">Daftar shift belum tersedia, hubungi admin.</span>') + '</div>';
+  } else if (s) {
+    $('h-shift').innerHTML = `Shift hari ini: <b>${esc(s.nama)}</b> <span class="muted">(${s.jam_mulai.slice(0, 5)} - ${s.jam_selesai.slice(0, 5)})</span>`;
+  } else {
+    $('h-shift').innerHTML = '';
+  }
+  aturTombol();
+
+  $('riwayat').innerHTML = info.riwayat.length
+    ? info.riwayat.map(r => `<div class="item"><span>${tglPendek(r.tanggal)} &middot; ${r.tipe === 'masuk' ? 'Masuk' : 'Pulang'} ${fmtJamPendek(new Date(r.waktu).getTime())}</span><span>${badge(r.status, r.menit_telat)}</span></div>`).join('')
+    : '<div class="muted">Belum ada riwayat</div>';
+
+  show('v-home');
+}
+
+// ---------- kamera + lokasi ----------
+$('h-aksi').onclick = async () => {
+  if (!lokasi || (lokasi.lat === 0 && lokasi.lng === 0)) { toast('Lokasi coffeeshop belum diatur admin.'); return; }
+  if (!navigator.geolocation || !navigator.mediaDevices) { toast('Browser tidak mendukung kamera/GPS. Gunakan Chrome atau Safari terbaru.'); return; }
+  show('v-cam');
+  $('c-ambil').disabled = true;
+  $('c-info').textContent = 'Mencari lokasi...';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    $('vid').srcObject = stream;
+  } catch (e) {
+    toast('Kamera tidak bisa dibuka. Izinkan akses kamera lalu coba lagi.');
+    tutupKamera(); show('v-home'); return;
+  }
+  watchId = navigator.geolocation.watchPosition(onPos, onPosErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+};
+
+function onPos(p) {
+  pos = p.coords;
+  jarak = jarakM(pos.latitude, pos.longitude, lokasi.lat, lokasi.lng);
+  const ok = jarak <= lokasi.radius_m;
+  $('c-info').innerHTML = `📍 ${jarak} m dari ${esc(lokasi.nama)} (akurasi ±${Math.round(pos.accuracy)} m) &mdash; ` +
+    (ok ? '<b style="color:var(--ok)">di dalam area</b>'
+        : `<b style="color:var(--bad)">di luar area (maks ${lokasi.radius_m} m)</b>`);
+  $('c-ambil').disabled = !ok || !stream;
+}
+function onPosErr(e) {
+  $('c-info').innerHTML = '<b style="color:var(--bad)">Lokasi tidak didapat.</b> Aktifkan GPS dan izinkan akses lokasi di browser.';
+}
+function tutupKamera() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+}
+$('c-batal').onclick = () => { tutupKamera(); show('v-home'); };
+
+// foto diperkecil ke lebar 640px + cap nama/jam/lokasi, lalu JPEG kualitas 0.65 (sekitar 40-100 KB)
+function buatFoto(ts) {
+  const v = $('vid');
+  const W = 640, H = Math.round(v.videoHeight * W / v.videoWidth);
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  x.drawImage(v, 0, 0, W, H);
+  const sn = info.shift ? info.shift.nama : ((shifts.find(x => x.id === shiftPilih) || {}).nama || '');
+  const baris = [
+    info.nama + ' • ' + (info.aksi === 'masuk' ? 'MASUK' : 'PULANG') + (sn ? ' • ' + sn : ''),
+    fmtTgl(ts) + ' • ' + fmtJam(ts) + ' WIB',
+    lokasi.nama + ' (' + jarak + ' m dari titik)',
+    pos.latitude.toFixed(5) + ', ' + pos.longitude.toFixed(5)
+  ];
+  const lh = 22, pad = 10, tinggi = baris.length * lh + pad * 2;
+  x.fillStyle = 'rgba(0,0,0,.55)';
+  x.fillRect(0, H - tinggi, W, tinggi);
+  x.fillStyle = '#fff';
+  x.textBaseline = 'top';
+  baris.forEach((t, i) => {
+    x.font = (i === 0 ? 'bold ' : '') + '16px sans-serif';
+    x.fillText(t, pad, H - tinggi + pad + i * lh);
+  });
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.65));
+}
+
+$('c-ambil').onclick = async () => {
+  const btn = $('c-ambil');
+  if (!$('vid').videoWidth) { toast('Kamera belum siap, tunggu sebentar.'); return; }
+  btn.disabled = true; btn.textContent = 'Memproses...';
+  try {
+    const ts = nowMs();
+    const blob = await buatFoto(ts);
+    const ym = new Date(ts).toLocaleDateString('en-CA', { timeZone: TZ }).slice(0, 7);
+    const path = `${ym}/${crypto.randomUUID()}.jpg`;
+    let fotoUrl = null, fotoGagal = false;
+    const up = await sb.storage.from('presensi').upload(path, blob, { contentType: 'image/jpeg' });
+    if (up.error) fotoGagal = true;
+    else fotoUrl = sb.storage.from('presensi').getPublicUrl(path).data.publicUrl;
+
+    const { data, error } = await sb.rpc('catat_presensi', {
+      p_id: me.id, p_pin: me.pin, p_tipe: info.aksi,
+      p_lat: pos.latitude, p_lng: pos.longitude, p_foto_url: fotoUrl, p_shift_id: shiftPilih
+    });
+    if (error) throw error;
+    const lat = pos.latitude, lng = pos.longitude;
+    tutupKamera();
+    tampilHasil(data, fotoGagal, lat, lng);
+  } catch (e) {
+    toast(e.message || 'Presensi gagal, coba lagi.');
+    btn.disabled = false;
+  }
+  btn.textContent = 'Ambil foto & presensi';
+};
+
+// ---------- hasil + WhatsApp ----------
+function buatPesan(r, lat, lng) {
+  const masuk = r.tipe === 'masuk';
+  let st = null;
+  if (masuk) st = r.status === 'terlambat' ? `TERLAMBAT ${r.menit_telat} menit`
+                : r.status === 'tanpa_jadwal' ? 'Tanpa jadwal' : 'Tepat waktu';
+  // Teks polos tanpa emoji: emoji sering rusak (muncul tanda tanya) lewat link wa.me di WhatsApp Desktop
+  return [
+    `*${r.nama}* ${masuk ? 'MASUK' : 'PULANG'} pukul *${r.waktu} WIB*`,
+    `Tanggal: ${fmtTgl(new Date(r.tanggal + 'T12:00:00+07:00').getTime())}`,
+    `Shift: ${r.shift || '-'}`,
+    `Lokasi: ${r.lokasi} (${r.jarak_m} m dari titik)`,
+    st ? `Status: ${st}` : null,
+    `Peta: https://maps.google.com/?q=${lat},${lng}`
+  ].filter(Boolean).join('\n');
+}
+
+function tampilHasil(r, fotoGagal, lat, lng) {
+  const masuk = r.tipe === 'masuk';
+  $('d-judul').textContent = (masuk ? 'Masuk' : 'Pulang') + ' tercatat pukul ' + r.waktu + ' WIB';
+  let d = (masuk ? badge(r.status, r.menit_telat) + ' ' : '') + `Shift ${esc(r.shift || '-')} &middot; ${r.jarak_m} m dari titik.`;
+  if (fotoGagal) d += '<br><b style="color:var(--warn)">Foto gagal diunggah, tapi presensi tetap tercatat.</b>';
+  $('d-detail').innerHTML = d;
+
+  pesanTerakhir = buatPesan(r, lat, lng);
+  $('d-wa').href = 'https://wa.me/?text=' + encodeURIComponent(pesanTerakhir);
+
+  // Tahap 2 (opsional): kirim otomatis lewat bot/gateway milik Anda
+  if (C.WA_WEBHOOK_URL) {
+    fetch(C.WA_WEBHOOK_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pesan: pesanTerakhir, data: r })
+    }).catch(() => {});
+  }
+  show('v-done');
+}
+
+$('d-salin').onclick = async () => {
+  try { await navigator.clipboard.writeText(pesanTerakhir); toast('Pesan disalin', true); }
+  catch (e) { toast('Tidak bisa menyalin'); }
+};
+$('d-selesai').onclick = () => muatHome();
+
+mulai();
+</script>
+</body>
+</html>

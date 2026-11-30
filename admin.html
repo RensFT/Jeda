@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin Presensi</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wide">
+
+  <!-- LOGIN ADMIN -->
+  <section id="a-login" class="card" style="max-width:360px;margin:40px auto">
+    <h1>Admin Presensi</h1>
+    <label for="a-pin">PIN admin</label>
+    <input id="a-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    <div style="margin-top:14px"><button class="block" id="a-masuk">Masuk</button></div>
+  </section>
+
+  <!-- APLIKASI ADMIN -->
+  <section id="a-app" class="hidden">
+    <div class="row spread" style="margin-bottom:12px">
+      <h1>Admin Presensi</h1>
+      <button class="ghost small" id="a-keluar">Keluar</button>
+    </div>
+    <div class="tabs" id="tabs">
+      <button data-tab="hari" class="on">Hari ini</button>
+      <button data-tab="jadwal">Jadwal shift</button>
+      <button data-tab="rekap">Rekap bulanan</button>
+      <button data-tab="karyawan">Karyawan</button>
+      <button data-tab="pengaturan">Pengaturan</button>
+    </div>
+
+    <!-- HARI INI -->
+    <div id="t-hari" class="tab">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input type="date" id="f-tgl" style="width:auto">
+          <button class="small ghost" id="f-muat">Muat</button>
+          <span id="f-ringkas" class="muted"></span>
+        </div>
+        <div class="scroll" id="f-tabel"></div>
+      </div>
+      <div class="card">
+        <h2>Koreksi manual (karyawan lupa presensi)</h2>
+        <div class="row">
+          <select id="k-kar" style="width:auto;min-width:160px"></select>
+          <input type="date" id="k-tgl" style="width:auto">
+          <select id="k-tipe" style="width:auto"><option value="masuk">Masuk</option><option value="pulang">Pulang</option></select>
+          <select id="k-shift" style="width:auto"></select>
+          <input type="time" id="k-jam" style="width:auto">
+          <input id="k-cat" placeholder="Alasan (wajib)" style="flex:1;min-width:160px">
+          <button id="k-simpan" class="small">Simpan</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- JADWAL -->
+    <div id="t-jadwal" class="tab hidden">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <label style="margin:0">Minggu yang memuat tanggal:</label>
+          <input type="date" id="j-minggu" style="width:auto">
+          <button class="small ghost" id="j-muat">Muat</button>
+          <button class="small ghost" id="j-salin">Salin dari minggu lalu</button>
+        </div>
+        <div class="muted" style="margin-bottom:8px">OPSIONAL. Kalau jadwal diisi, shift karyawan terkunci sesuai jadwal. Kalau dikosongkan, karyawan memilih shift sendiri saat presensi masuk.</div>
+        <div class="scroll" id="j-tabel"></div>
+      </div>
+    </div>
+
+    <!-- REKAP -->
+    <div id="t-rekap" class="tab hidden">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input type="month" id="r-bln" style="width:auto">
+          <button class="small ghost" id="r-muat">Muat</button>
+          <button class="small" id="r-xls">Unduh Excel</button>
+        </div>
+        <div class="scroll" id="r-tabel"></div>
+      </div>
+    </div>
+
+    <!-- KARYAWAN -->
+    <div id="t-karyawan" class="tab hidden">
+      <div class="card">
+        <h2>Tambah karyawan</h2>
+        <div class="row">
+          <input id="n-nama" placeholder="Nama" style="flex:1;min-width:160px">
+          <input id="n-pin" placeholder="PIN 6 angka" inputmode="numeric" maxlength="6" style="width:140px">
+          <button id="n-tambah" class="small">Tambah</button>
+        </div>
+      </div>
+      <div class="card"><div class="scroll" id="k-tabel"></div></div>
+    </div>
+
+    <!-- PENGATURAN -->
+    <div id="t-pengaturan" class="tab hidden"><div id="p-isi"></div></div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="config.js"></script>
+<script>
+const C = window.APP_CONFIG;
+const sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let pin = '';
+try { pin = sessionStorage.getItem('apin') || ''; } catch (e) {}
+
+// ---------- util ----------
+const rpc = async (fn, a = {}) => {
+  const { data, error } = await sb.rpc(fn, { p_admin: pin, ...a });
+  if (error) throw error;
+  return data;
+};
+const jkt = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(d);
+const jam = iso => new Date(iso).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const senin = s => addDays(s, -((new Date(s + 'T00:00:00Z').getUTCDay() + 6) % 7));
+const namaHari = s => new Date(s + 'T00:00:00Z').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'UTC' });
+
+function toast(msg, ok) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (ok ? ' ok' : '');
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+const run = async fn => { try { await fn(); } catch (e) { toast(e.message || String(e)); } };
+function badge(status, menit) {
+  if (status === 'tepat_waktu') return '<span class="badge ok">Tepat waktu</span>';
+  if (status === 'terlambat') return `<span class="badge warn">Telat ${menit} mnt</span>`;
+  if (status === 'tanpa_jadwal') return '<span class="badge">Tanpa jadwal</span>';
+  return '';
+}
+
+// ---------- login ----------
+async function masukAdmin() {
+  await rpc('admin_login');
+  try { sessionStorage.setItem('apin', pin); } catch (e) {}
+  $('a-login').classList.add('hidden');
+  $('a-app').classList.remove('hidden');
+  const t = jkt();
+  $('f-tgl').value = t; $('k-tgl').value = t; $('j-minggu').value = t; $('r-bln').value = t.slice(0, 7);
+  tab('hari');
+}
+$('a-masuk').onclick = () => run(async () => { pin = $('a-pin').value; try { await masukAdmin(); } catch (e) { pin = ''; throw e; } });
+$('a-keluar').onclick = () => { try { sessionStorage.removeItem('apin'); } catch (e) {} location.reload(); };
+if (pin) masukAdmin().catch(() => { pin = ''; });
+
+// ---------- tab ----------
+const loaders = { hari: loadHari, jadwal: loadJadwal, rekap: loadRekap, karyawan: loadKaryawan, pengaturan: loadPengaturan };
+function tab(n) {
+  document.querySelectorAll('.tab').forEach(e => e.classList.add('hidden'));
+  $('t-' + n).classList.remove('hidden');
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === n));
+  run(loaders[n]);
+}
+$('tabs').onclick = e => { const b = e.target.closest('button[data-tab]'); if (b) tab(b.dataset.tab); };
+
+// ---------- HARI INI ----------
+const sel = (opts, val, extra = '') => `<select ${extra}>${opts}</select>`;
+function sel_cell(p) {
+  if (!p) return '<span class="muted">-</span>';
+  const foto = p.foto_url ? `<a href="${esc(p.foto_url)}" target="_blank" rel="noopener"><img class="thumb" src="${esc(p.foto_url)}" alt="foto"></a>` : '';
+  const peta = p.lat ? `<a href="https://maps.google.com/?q=${p.lat},${p.lng}" target="_blank" rel="noopener" title="${p.jarak_m} m dari titik">📍</a>` : '';
+  const cat = p.catatan ? ` <span class="muted" title="${esc(p.catatan)}">✎</span>` : '';
+  return `<div class="row"><b>${jam(p.waktu)}</b> ${peta} ${foto}${cat}</div>`;
+}
+
+async function loadHari() {
+  const tgl = $('f-tgl').value;
+  const [kar, jad, pre, shf] = await Promise.all([
+    rpc('admin_karyawan'), rpc('admin_jadwal', { p_dari: tgl, p_sampai: tgl }),
+    rpc('admin_presensi', { p_dari: tgl, p_sampai: tgl }), rpc('admin_shift')
+  ]);
+  $('k-kar').innerHTML = kar.filter(k => k.aktif).map(k => `<option value="${k.id}">${esc(k.nama)}</option>`).join('');
+  const sh = Object.fromEntries(shf.map(s => [s.id, s]));
+  $('k-shift').innerHTML = '<option value="">Shift (otomatis)</option>' + shf.map(s => `<option value="${s.id}">${esc(s.nama)}</option>`).join('');
+  const jd = Object.fromEntries(jad.map(j => [j.karyawan_id, j.shift_id]));
+  const pm = {}, pp = {};
+  pre.forEach(p => (p.tipe === 'masuk' ? pm : pp)[p.karyawan_id] = p);
+
+  let hadir = 0, telat = 0, belum = 0, rows = '';
+  kar.forEach(k => {
+    const s = sh[jd[k.id]], m = pm[k.id], p = pp[k.id];
+    if (!s && !m && (jad.length || !k.aktif)) return; // tanpa jadwal hari itu: tampilkan semua karyawan aktif
+    if (m) { hadir++; if (m.status === 'terlambat') telat++; } else belum++;
+    rows += `<tr>
+      <td>${esc(k.nama)}</td>
+      <td>${m && m.shift ? esc(m.shift) : s ? esc(s.nama) + ' <span class="muted">' + s.jam_mulai.slice(0, 5) + '-' + s.jam_selesai.slice(0, 5) + '</span>' : '<span class="muted">-</span>'}</td>
+      <td>${m ? sel_cell(m) : '<span class="badge bad">Belum</span>'}</td>
+      <td>${m ? badge(m.status, m.menit_telat) : ''}</td>
+      <td>${sel_cell(p)}</td></tr>`;
+  });
+  $('f-ringkas').textContent = `Hadir ${hadir} · Terlambat ${telat} · Belum presensi ${belum}`;
+  $('f-tabel').innerHTML = rows
+    ? `<table><thead><tr><th>Karyawan</th><th>Shift</th><th>Masuk</th><th>Status</th><th>Pulang</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="muted">Belum ada jadwal atau presensi pada tanggal ini.</div>';
+}
+$('f-muat').onclick = () => run(loadHari);
+$('f-tgl').onchange = () => run(loadHari);
+$('k-simpan').onclick = () => run(async () => {
+  if (!$('k-jam').value) throw new Error('Isi jam');
+  await rpc('admin_koreksi', { p_karyawan: $('k-kar').value, p_tanggal: $('k-tgl').value, p_tipe: $('k-tipe').value, p_jam: $('k-jam').value, p_catatan: $('k-cat').value, p_shift_id: $('k-shift').value ? +$('k-shift').value : null });
+  $('k-cat').value = '';
+  toast('Koreksi tersimpan', true);
+  await loadHari();
+});
+
+// ---------- JADWAL ----------
+async function loadJadwal() {
+  const mon = senin($('j-minggu').value);
+  const hari = [...Array(7)].map((_, i) => addDays(mon, i));
+  const [kar, shf, jad] = await Promise.all([rpc('admin_karyawan'), rpc('admin_shift'), rpc('admin_jadwal', { p_dari: mon, p_sampai: addDays(mon, 6) })]);
+  const map = {};
+  jad.forEach(j => map[j.karyawan_id + '|' + j.tanggal] = j.shift_id);
+  const opts = '<option value="">Libur</option>' + shf.map(s => `<option value="${s.id}">${esc(s.nama)}</option>`).join('');
+  const head = '<tr><th>Karyawan</th>' + hari.map(h => `<th>${namaHari(h)}</th>`).join('') + '</tr>';
+  const body = kar.filter(k => k.aktif).map(k =>
+    `<tr><td>${esc(k.nama)}</td>` + hari.map(h => {
+      const v = map[k.id + '|' + h] ?? '';
+      return `<td><select data-k="${k.id}" data-t="${h}">${opts.replace(`value="${v}"`, `value="${v}" selected`)}</select></td>`;
+    }).join('') + '</tr>').join('');
+  $('j-tabel').innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+$('j-muat').onclick = () => run(loadJadwal);
+$('j-minggu').onchange = () => run(loadJadwal);
+$('j-salin').onclick = () => run(async () => {
+  const mon = senin($('j-minggu').value);
+  if (!confirm('Salin jadwal minggu lalu ke minggu ini? Jadwal yang bentrok akan ditimpa.')) return;
+  await rpc('admin_salin_jadwal', { p_dari: addDays(mon, -7), p_ke: mon });
+  toast('Jadwal disalin', true);
+  await loadJadwal();
+});
+document.addEventListener('change', e => {
+  const s = e.target;
+  if (s.matches && s.matches('select[data-k]')) {
+    run(async () => {
+      await rpc('admin_set_jadwal', { p_karyawan: s.dataset.k, p_tanggal: s.dataset.t, p_shift: s.value ? +s.value : null });
+      toast('Tersimpan', true);
+    });
+  }
+});
+
+// ---------- REKAP ----------
+async function loadRekap() {
+  const bln = $('r-bln').value;
+  const data = await rpc('admin_rekap', { p_bulan: bln + '-01' });
+  const pj = data.some(r => r.hari_terjadwal > 0); // kolom jadwal hanya tampil kalau admin memakai jadwal
+  $('r-tabel').innerHTML = `<table><thead><tr><th>Karyawan</th>${pj ? '<th>Hari terjadwal</th>' : ''}<th>Hari hadir</th><th>Terlambat</th><th>Total menit telat</th>${pj ? '<th>Tidak hadir</th>' : ''}<th>Total jam kerja</th></tr></thead><tbody>` +
+    data.map(r => `<tr><td>${esc(r.nama)}</td>${pj ? '<td>' + r.hari_terjadwal + '</td>' : ''}<td><b>${r.hari_hadir}</b></td><td>${r.terlambat}</td><td>${r.total_menit_telat}</td>${pj ? '<td>' + r.tidak_hadir + '</td>' : ''}<td>${r.total_jam_kerja}</td></tr>`).join('') +
+    '</tbody></table>';
+  return data;
+}
+$('r-muat').onclick = () => run(loadRekap);
+$('r-bln').onchange = () => run(loadRekap);
+$('r-xls').onclick = () => run(async () => {
+  const bln = $('r-bln').value;
+  const [y, m] = bln.split('-').map(Number);
+  const akhir = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const [rekap, detail] = await Promise.all([rpc('admin_rekap', { p_bulan: bln + '-01' }), rpc('admin_presensi', { p_dari: bln + '-01', p_sampai: akhir })]);
+  const wb = XLSX.utils.book_new();
+  const pj = rekap.some(r => r.hari_terjadwal > 0);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rekap.map(r => {
+    const o = { 'Karyawan': r.nama };
+    if (pj) o['Hari terjadwal'] = r.hari_terjadwal;
+    o['Hari hadir'] = r.hari_hadir;
+    o['Terlambat (kali)'] = r.terlambat;
+    o['Total menit telat'] = r.total_menit_telat;
+    if (pj) o['Tidak hadir'] = r.tidak_hadir;
+    o['Total jam kerja'] = r.total_jam_kerja;
+    return o;
+  })), 'Rekap');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detail.map(d => ({
+    'Karyawan': d.nama, 'Tanggal': d.tanggal, 'Tipe': d.tipe, 'Jam (WIB)': jam(d.waktu), 'Shift': d.shift || '',
+    'Status': d.tipe === 'masuk' ? (d.status || '') : '', 'Menit telat': d.tipe === 'masuk' ? d.menit_telat : '', 'Jarak (m)': d.jarak_m ?? '',
+    'Peta': d.lat ? `https://maps.google.com/?q=${d.lat},${d.lng}` : '', 'Foto': d.foto_url || '', 'Catatan': d.catatan || ''
+  }))), 'Detail');
+  XLSX.writeFile(wb, `rekap-presensi-${bln}.xlsx`);
+});
+
+// ---------- KARYAWAN ----------
+async function loadKaryawan() {
+  const kar = await rpc('admin_karyawan');
+  $('k-tabel').innerHTML = `<table><thead><tr><th>Nama</th><th>Status</th><th></th></tr></thead><tbody>` +
+    kar.map(k => `<tr><td>${esc(k.nama)}</td>
+      <td>${k.aktif ? '<span class="badge ok">Aktif</span>' : '<span class="badge">Nonaktif</span>'}</td>
+      <td class="row">
+        <button class="small ghost" data-act="nama" data-id="${k.id}" data-v="${esc(k.nama)}">Ubah nama</button>
+        <button class="small ghost" data-act="pin" data-id="${k.id}">Reset PIN</button>
+        <button class="small ghost" data-act="toggle" data-id="${k.id}" data-aktif="${k.aktif}">${k.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>
+      </td></tr>`).join('') + '</tbody></table>';
+}
+$('n-tambah').onclick = () => run(async () => {
+  await rpc('admin_simpan_karyawan', { p_id: null, p_nama: $('n-nama').value, p_pin: $('n-pin').value, p_aktif: true });
+  $('n-nama').value = ''; $('n-pin').value = '';
+  toast('Karyawan ditambahkan', true);
+  await loadKaryawan();
+});
+
+// ---------- PENGATURAN ----------
+async function loadPengaturan() {
+  const [p, shf] = await Promise.all([rpc('admin_pengaturan'), rpc('admin_shift')]);
+  const barisShift = (s) => `<tr><td><input data-f="nama" value="${esc(s.nama)}"></td>
+    <td><input type="time" data-f="mulai" value="${(s.jam_mulai || '').slice(0, 5)}"></td>
+    <td><input type="time" data-f="selesai" value="${(s.jam_selesai || '').slice(0, 5)}"></td>
+    <td><button class="small" data-act="shift" data-id="${s.id ?? ''}">Simpan</button></td></tr>`;
+  $('p-isi').innerHTML = `
+  <div class="card"><h2>Lokasi &amp; aturan presensi</h2>
+    <label>Nama lokasi</label><input id="p-nama" value="${esc(p.nama)}">
+    <div class="row"><div style="flex:1"><label>Latitude</label><input id="p-lat" value="${p.lat}"></div>
+    <div style="flex:1"><label>Longitude</label><input id="p-lng" value="${p.lng}"></div></div>
+    <div style="margin-top:8px"><button class="ghost small" id="p-gps">Pakai lokasi saya sekarang (buka dari coffeeshop)</button></div>
+    <label>Radius presensi (meter)</label><input id="p-rad" type="number" value="${p.radius_m}">
+    <label>Toleransi keterlambatan (menit)</label><input id="p-tol" type="number" value="${p.toleransi_menit}">
+    <div style="margin-top:12px"><button id="p-simpan">Simpan</button></div></div>
+  <div class="card"><h2>Shift</h2><div class="scroll"><table>
+    <thead><tr><th>Nama</th><th>Mulai</th><th>Selesai</th><th></th></tr></thead>
+    <tbody>${shf.map(barisShift).join('')}${barisShift({ nama: '', jam_mulai: '', jam_selesai: '' })}</tbody></table></div>
+    <div class="muted" style="margin-top:6px">Baris paling bawah untuk menambah shift baru.</div></div>
+  <div class="card"><h2>Ganti PIN admin</h2>
+    <div class="row"><input id="p-pinbaru" type="password" inputmode="numeric" maxlength="6" placeholder="PIN baru 6 angka" style="width:200px">
+    <button id="p-gantipin" class="small">Ganti PIN</button></div></div>`;
+
+  $('p-gps').onclick = () => navigator.geolocation.getCurrentPosition(
+    g => { $('p-lat').value = g.coords.latitude.toFixed(6); $('p-lng').value = g.coords.longitude.toFixed(6); toast('Koordinat diisi, klik Simpan', true); },
+    () => toast('Lokasi tidak didapat. Izinkan akses lokasi.'), { enableHighAccuracy: true });
+  $('p-simpan').onclick = () => run(async () => {
+    await rpc('admin_simpan_pengaturan', { p_nama: $('p-nama').value, p_lat: parseFloat($('p-lat').value), p_lng: parseFloat($('p-lng').value), p_radius: parseInt($('p-rad').value), p_toleransi: parseInt($('p-tol').value) });
+    toast('Pengaturan tersimpan', true);
+  });
+  $('p-gantipin').onclick = () => run(async () => {
+    const baru = $('p-pinbaru').value;
+    await rpc('admin_ganti_pin', { p_baru: baru });
+    pin = baru; try { sessionStorage.setItem('apin', pin); } catch (e) {}
+    $('p-pinbaru').value = '';
+    toast('PIN admin diganti', true);
+  });
+}
+
+// ---------- klik tombol dengan data-act ----------
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  run(async () => {
+    const id = b.dataset.id;
+    switch (b.dataset.act) {
+      case 'toggle':
+        await rpc('admin_simpan_karyawan', { p_id: id, p_nama: null, p_pin: null, p_aktif: b.dataset.aktif !== 'true' });
+        await loadKaryawan(); break;
+      case 'pin': {
+        const v = prompt('PIN baru (6 angka):');
+        if (!v) return;
+        await rpc('admin_simpan_karyawan', { p_id: id, p_nama: null, p_pin: v, p_aktif: null });
+        toast('PIN diganti', true); break;
+      }
+      case 'nama': {
+        const v = prompt('Nama baru:', b.dataset.v);
+        if (!v) return;
+        await rpc('admin_simpan_karyawan', { p_id: id, p_nama: v, p_pin: null, p_aktif: null });
+        await loadKaryawan(); break;
+      }
+      case 'shift': {
+        const tr = b.closest('tr');
+        const f = k => tr.querySelector(`[data-f="${k}"]`).value;
+        await rpc('admin_simpan_shift', { p_id: id ? +id : null, p_nama: f('nama'), p_mulai: f('mulai'), p_selesai: f('selesai') });
+        toast('Shift tersimpan', true);
+        await loadPengaturan(); break;
+      }
+    }
+  });
+});
+</script>
+</body>
+</html>
