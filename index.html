@@ -50,6 +50,7 @@
       <video id="vid" autoplay playsinline muted></video>
       <div id="c-info" class="muted" style="margin-top:8px">Mencari lokasi...</div>
     </div>
+    <button class="ghost block" id="c-balik" style="margin-bottom:8px">Balik kamera (depan / belakang)</button>
     <button class="block" id="c-ambil" disabled>Ambil foto &amp; presensi</button>
     <button class="ghost block" id="c-batal" style="margin-top:8px">Batal</button>
   </section>
@@ -60,7 +61,9 @@
       <h1 id="d-judul"></h1>
       <div class="muted" id="d-detail" style="margin-top:6px"></div>
     </div>
+    <button class="block hidden" id="d-share" style="margin-bottom:8px">Kirim foto + pesan ke WhatsApp</button>
     <a class="btn" id="d-wa" target="_blank" rel="noopener">Kirim ke grup WhatsApp</a>
+    <a class="btn hidden" id="d-simpan" style="background:var(--accent);color:var(--accent-ink)">Simpan foto (lalu lampirkan di WhatsApp)</a>
     <button class="ghost block" id="d-salin" style="margin-bottom:8px">Salin pesan</button>
     <button class="ghost block" id="d-selesai">Selesai</button>
   </section>
@@ -77,7 +80,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
 
 let me = null, offset = 0, lokasi = null, info = null, shifts = [], shiftPilih = null;
-let stream = null, watchId = null, pos = null, jarak = null, pesanTerakhir = '';
+let stream = null, watchId = null, pos = null, jarak = null, pesanTerakhir = '', facing = 'user', fotoFile = null;
 try { me = JSON.parse(localStorage.getItem('me') || 'null'); } catch (e) {}
 
 // ---------- util ----------
@@ -205,13 +208,33 @@ $('h-aksi').onclick = async () => {
   $('c-ambil').disabled = true;
   $('c-info').textContent = 'Mencari lokasi...';
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
-    $('vid').srcObject = stream;
+    await bukaStream();
   } catch (e) {
     toast('Kamera tidak bisa dibuka. Izinkan akses kamera lalu coba lagi.');
     tutupKamera(); show('v-home'); return;
   }
   watchId = navigator.geolocation.watchPosition(onPos, onPosErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+};
+
+async function bukaStream() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
+  });
+  $('vid').srcObject = stream;
+  $('vid').style.transform = facing === 'user' ? 'scaleX(-1)' : 'none'; // pratinjau dicerminkan hanya untuk kamera depan
+}
+$('c-balik').onclick = async () => {
+  const lama = facing;
+  facing = facing === 'user' ? 'environment' : 'user';
+  $('c-ambil').disabled = true;
+  try { await bukaStream(); }
+  catch (e) {
+    facing = lama;
+    try { await bukaStream(); } catch (e2) {}
+    toast('Kamera itu tidak tersedia di perangkat ini.');
+  }
+  if (pos) onPos({ coords: pos });
 };
 
 function onPos(p) {
@@ -266,6 +289,7 @@ $('c-ambil').onclick = async () => {
   try {
     const ts = nowMs();
     const blob = await buatFoto(ts);
+    fotoFile = new File([blob], 'presensi-' + ts + '.jpg', { type: 'image/jpeg' });
     const ym = new Date(ts).toLocaleDateString('en-CA', { timeZone: TZ }).slice(0, 7);
     const path = `${ym}/${crypto.randomUUID()}.jpg`;
     let fotoUrl = null, fotoGagal = false;
@@ -315,6 +339,13 @@ function tampilHasil(r, fotoGagal, lat, lng) {
   pesanTerakhir = buatPesan(r, lat, lng);
   $('d-wa').href = 'https://wa.me/?text=' + encodeURIComponent(pesanTerakhir);
 
+  // Kirim foto + pesan lewat menu bagikan HP (pilih WhatsApp, lalu grup). Kalau browser tidak mendukung, foto bisa disimpan.
+  const bisaShare = !!(navigator.canShare && fotoFile && navigator.canShare({ files: [fotoFile] }));
+  $('d-share').classList.toggle('hidden', !bisaShare);
+  $('d-simpan').classList.toggle('hidden', bisaShare || !fotoFile);
+  $('d-wa').textContent = bisaShare ? 'Kirim pesan saja (tanpa foto)' : 'Kirim ke grup WhatsApp';
+  if (fotoFile) { $('d-simpan').href = URL.createObjectURL(fotoFile); $('d-simpan').download = fotoFile.name; }
+
   // Tahap 2 (opsional): kirim otomatis lewat bot/gateway milik Anda
   if (C.WA_WEBHOOK_URL) {
     fetch(C.WA_WEBHOOK_URL, {
@@ -325,6 +356,13 @@ function tampilHasil(r, fotoGagal, lat, lng) {
   show('v-done');
 }
 
+$('d-share').onclick = async () => {
+  try {
+    await navigator.share({ files: [fotoFile], text: pesanTerakhir });
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Gagal membagikan foto: ' + (e.message || e.name));
+  }
+};
 $('d-salin').onclick = async () => {
   try { await navigator.clipboard.writeText(pesanTerakhir); toast('Pesan disalin', true); }
   catch (e) { toast('Tidak bisa menyalin'); }
